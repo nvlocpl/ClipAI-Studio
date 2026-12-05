@@ -340,6 +340,10 @@ class ClipAiPlugin : Plugin() {
 
     internal fun hasSharedUrlListener(): Boolean = hasListeners("sharedUrlAction")
 
+    internal fun emitSharedUrl(url: String) {
+        notifyListeners("sharedUrlAction", JSObject().put("url", url), false)
+    }
+
     private fun emitProgress(progress: Int, message: String) {
         val ev = JSObject().apply {
             put("progress", progress)
@@ -427,7 +431,7 @@ class ClipAiPlugin : Plugin() {
             val handle = bridge.getPlugin("ClipAi")?.instance as? ClipAiPlugin
             if (handle != null && handle.hasSharedUrlListener()) {
                 pendingSharedUrl = null
-                handle.notifyListeners("sharedUrlAction", JSObject().put("url", txt), false)
+                handle.emitSharedUrl(txt)
             } else {
                 pendingSharedUrl = txt
             }

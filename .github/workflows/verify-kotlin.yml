@@ -53,4 +53,12 @@ jobs:
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon --stacktrace --console=plain
+          set +e
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace --console=plain > /tmp/gradle.log 2>&1
+          RC=$?
+          cat /tmp/gradle.log
+          if [ $RC -ne 0 ]; then
+            ERR_SUMMARY=$(grep -E "^(e: |FAILURE:|What went wrong:|Execution failed|> |.*FAILED)" -A 2 /tmp/gradle.log | head -n 30 | tr '\n' ' ')
+            echo "::error title=Gradle Failure::$ERR_SUMMARY"
+            exit $RC
+          fi
