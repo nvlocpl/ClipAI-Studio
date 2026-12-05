@@ -25,6 +25,9 @@ interface ClipAiNativePlugin {
   renderClip(options: {
     localVideoPath?: string;
     streamUrl?: string;
+    hdVideoUrl?: string;
+    audioOnlyUrl?: string;
+    streamUserAgent?: string;
     videoId?: string;
     clipStartMs: number;
     clipEndMs: number;
@@ -266,6 +269,9 @@ export async function renderClipNative(
       const result = await ClipAiNative.renderClip({
         localVideoPath: params.analysis.localVideoPath,
         streamUrl: params.analysis.streamUrl,
+        hdVideoUrl: params.analysis.hdVideoUrl,
+        audioOnlyUrl: params.analysis.audioOnlyUrl,
+        streamUserAgent: params.analysis.streamUserAgent,
         videoId: params.analysis.videoId,
         clipStartMs: params.clipStartMs,
         clipEndMs: params.clipEndMs,

@@ -4,6 +4,8 @@ import com.locstudio.clipai.data.model.CaptionSegment
 import com.locstudio.clipai.data.model.HeatmapMarker
 import com.locstudio.clipai.data.youtube.YouTubeAnalyzer
 import com.locstudio.clipai.domain.slicer.MomentDetector
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -82,5 +84,44 @@ class YouTubeAndSlicerTest {
         val center0 = (clips[0].startMs + clips[0].endMs) / 2L
         val center1 = (clips[1].startMs + clips[1].endMs) / 2L
         assertTrue(abs(center0 - center1) >= 35_000L)
+    }
+
+    @Test
+    fun `extractInnerTubeConfig, normalizeCaptionUrl, XML fallback, HD selection, and caption rebase work accurately`() {
+        val html = """<script>var ytcfg={"INNERTUBE_API_KEY":"AIzaTestKey123","VISITOR_DATA":"CgtTestVis"};</script>"""
+        val (apiKey, visitor) = YouTubeAnalyzer.extractInnerTubeConfig(html)
+        assertEquals("AIzaTestKey123", apiKey)
+        assertEquals("CgtTestVis", visitor)
+
+        assertEquals(
+            "https://www.youtube.com/api/timedtext?v=abc&fmt=json3&hl=vi",
+            YouTubeAnalyzer.normalizeCaptionUrl("https://www.youtube.com/api/timedtext?v=abc&fmt=srv3&hl=vi")
+        )
+
+        val xml = """<?xml version="1.0" encoding="utf-8"?><timedtext format="3"><body><p t="1200" d="2400">Hello &amp; welcome &#39;friends&#39;</p></body></timedtext>"""
+        val xmlCaps = YouTubeAnalyzer.parseCaptionsPayload(xml)
+        assertEquals(1, xmlCaps.size)
+        assertEquals("Hello & welcome 'friends'", xmlCaps[0].originalText)
+
+        val streaming = JSONObject().apply {
+            put("adaptiveFormats", JSONArray().apply {
+                put(JSONObject().put("url", "https://ex/4k.mp4").put("mimeType", "video/mp4; codecs=\"avc1\"").put("height", 2160))
+                put(JSONObject().put("url", "https://ex/1080.mp4").put("mimeType", "video/mp4; codecs=\"avc1.640028\"").put("height", 1080))
+                put(JSONObject().put("url", "https://ex/720.mp4").put("mimeType", "video/mp4; codecs=\"avc1\"").put("height", 720))
+                put(JSONObject().put("url", "https://ex/aud128.m4a").put("mimeType", "audio/mp4; codecs=\"mp4a.40.2\"").put("bitrate", 130000))
+            })
+        }
+        assertEquals("https://ex/1080.mp4", YouTubeAnalyzer.pickBestHdVideoStream(streaming))
+        assertEquals("https://ex/aud128.m4a", YouTubeAnalyzer.pickBestM4aAudioStream(streaming))
+
+        val absCaps = listOf(CaptionSegment("a", 120_000L, 123_000L, "Mid clip", "Giữa clip"))
+        val rebased = ClipAiPlugin.rebaseCaptionsToClip(absCaps, 118_000L, 158_000L)
+        assertEquals(2_000L, rebased[0].startMs)
+        assertEquals(5_000L, rebased[0].endMs)
+
+        val relCaps = listOf(CaptionSegment("r", 1_500L, 4_500L, "Already relative", "Đã cắt sẵn"))
+        val preserved = ClipAiPlugin.rebaseCaptionsToClip(relCaps, 118_000L, 158_000L)
+        assertEquals(1_500L, preserved[0].startMs)
+        assertEquals(4_500L, preserved[0].endMs)
     }
 }

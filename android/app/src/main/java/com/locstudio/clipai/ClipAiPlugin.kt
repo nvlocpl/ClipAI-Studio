@@ -22,6 +22,7 @@ import com.locstudio.clipai.data.model.ReframeMode
 import com.locstudio.clipai.data.model.StudioSettings
 import com.locstudio.clipai.data.model.SubtitleStyle
 import com.locstudio.clipai.data.youtube.YouTubeAnalyzer
+import com.locstudio.clipai.data.youtube.YouTubeVideoMetadata
 import com.locstudio.clipai.domain.slicer.MomentDetector
 import com.locstudio.clipai.media.ExportTarget
 import com.locstudio.clipai.media.StorageAndShareHelper
@@ -39,11 +40,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 @CapacitorPlugin(name = "ClipAi")
 class ClipAiPlugin : Plugin() {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val analyzedMetaById = ConcurrentHashMap<String, YouTubeVideoMetadata>()
     private lateinit var youtubeAnalyzer: YouTubeAnalyzer
     private lateinit var freeTranslator: FreeTranslator
     private lateinit var edgeTtsClient: EdgeTtsClient
@@ -79,6 +82,7 @@ class ClipAiPlugin : Plugin() {
         scope.launch {
             youtubeAnalyzer.analyzeVideoUrl(rawUrl)
                 .onSuccess { meta ->
+                    analyzedMetaById[meta.videoId] = meta
                     val moments = MomentDetector.detectViralMoments(
                         durationMs = meta.durationMs,
                         heatmap = meta.heatmap,
@@ -89,6 +93,9 @@ class ClipAiPlugin : Plugin() {
                         put("sourceKind", "youtube")
                         put("videoId", meta.videoId)
                         put("streamUrl", meta.streamUrl ?: "")
+                        put("hdVideoUrl", meta.hdVideoUrl ?: "")
+                        put("audioOnlyUrl", meta.audioOnlyUrl ?: "")
+                        put("streamUserAgent", meta.streamUserAgent)
                         put("title", meta.title)
                         put("durationMs", meta.durationMs)
                         put("width", 1920)
@@ -203,13 +210,18 @@ class ClipAiPlugin : Plugin() {
     @PluginMethod
     fun renderClip(call: PluginCall) {
         val localPath = call.getString("localVideoPath").orEmpty()
-        val streamUrl = call.getString("streamUrl").orEmpty()
         val videoId = call.getString("videoId").orEmpty()
+        val cachedMeta = if (videoId.isNotBlank()) analyzedMetaById[videoId] else null
+        val streamUrl = call.getString("streamUrl").orEmpty().ifBlank { cachedMeta?.streamUrl.orEmpty() }
+        val hdVideoUrl = call.getString("hdVideoUrl").orEmpty().ifBlank { cachedMeta?.hdVideoUrl.orEmpty() }
+        val audioOnlyUrl = call.getString("audioOnlyUrl").orEmpty().ifBlank { cachedMeta?.audioOnlyUrl.orEmpty() }
+        val streamUa = call.getString("streamUserAgent").orEmpty()
+            .ifBlank { cachedMeta?.streamUserAgent ?: YouTubeAnalyzer.ANDROID_USER_AGENT }
         val clipStartMs = call.getLong("clipStartMs", 0L) ?: 0L
         val clipEndMs = call.getLong("clipEndMs", 0L) ?: 0L
         val reframeStr = call.getString("reframeMode") ?: "AUTO_FACE_TRACK"
         val reframeMode = runCatching { ReframeMode.valueOf(reframeStr) }.getOrDefault(ReframeMode.AUTO_FACE_TRACK)
-        val captions = parseCaptions(call.getArray("captions") ?: JSONArray()).filter { it.activeText.isNotBlank() }
+        val rawCaptions = parseCaptions(call.getArray("captions") ?: JSONArray()).filter { it.activeText.isNotBlank() }
         val headlineHook = call.getString("headlineHook").orEmpty()
         val includeDub = call.getBoolean("includeDubVoice", false) ?: false
         val tabStr = call.getString("activeTab") ?: "SLICER"
@@ -223,16 +235,38 @@ class ClipAiPlugin : Plugin() {
                 val sourceFile = if (localPath.isNotBlank() && File(localPath).exists()) {
                     File(localPath)
                 } else {
-                    require(streamUrl.isNotBlank()) { "Không có link stream YouTube hợp lệ" }
+                    val hasAnyUrl = streamUrl.isNotBlank() || (hdVideoUrl.isNotBlank() && audioOnlyUrl.isNotBlank())
+                    require(hasAnyUrl) { "Không có link stream YouTube hợp lệ" }
+                    val cacheKey = videoId.ifBlank { System.currentTimeMillis().toString() }
                     withContext(Dispatchers.IO) {
-                        StorageAndShareHelper.downloadRemoteMp4ToCache(
-                            context = context,
-                            url = streamUrl,
-                            targetName = "yt_${videoId.ifBlank { System.currentTimeMillis().toString() }}.mp4",
-                            onProgress = { pct ->
-                                emitProgress((pct * 0.35f).toInt(), "Đang tải video nguồn ($pct%)...")
+                        val hdAttempt = if (hdVideoUrl.isNotBlank() && audioOnlyUrl.isNotBlank()) {
+                            runCatching {
+                                StorageAndShareHelper.downloadAndMuxHdMp4ToCache(
+                                    context = context,
+                                    videoUrl = hdVideoUrl,
+                                    audioUrl = audioOnlyUrl,
+                                    targetName = "yt_${cacheKey}_hd.mp4",
+                                    userAgent = streamUa,
+                                    onProgress = { pct ->
+                                        emitProgress((pct * 0.35f).toInt(), "Đang tải video HD 1080p ($pct%)...")
+                                    }
+                                )
                             }
-                        )
+                        } else {
+                            Result.failure(IllegalStateException("No HD adaptive stream"))
+                        }
+                        hdAttempt.getOrElse {
+                            val fallbackUrl = streamUrl.ifBlank { hdVideoUrl }
+                            StorageAndShareHelper.downloadRemoteMp4ToCache(
+                                context = context,
+                                url = fallbackUrl,
+                                targetName = "yt_${cacheKey}.mp4",
+                                userAgent = streamUa,
+                                onProgress = { pct ->
+                                    emitProgress((pct * 0.35f).toInt(), "Đang tải video nguồn ($pct%)...")
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -240,6 +274,7 @@ class ClipAiPlugin : Plugin() {
                     StorageAndShareHelper.inspectVideoMetrics(sourceFile)
                 }
                 val safeEnd = if (clipEndMs > clipStartMs) clipEndMs.coerceAtMost(metrics.durationMs) else metrics.durationMs
+                val clipCaptions = rebaseCaptionsToClip(rawCaptions, clipStartMs, safeEnd)
 
                 val faceTrack = if (reframeMode == ReframeMode.AUTO_FACE_TRACK) {
                     emitProgress(40, "Đang bám khuôn mặt 9:16 (ML Kit)...")
@@ -249,13 +284,13 @@ class ClipAiPlugin : Plugin() {
                 }
 
                 val dubSlots = mutableListOf<DubAudioSlot>()
-                if (includeDub && activeTab == AppTab.DUBBING && captions.isNotEmpty()) {
+                if (includeDub && activeTab == AppTab.DUBBING && clipCaptions.isNotEmpty()) {
                     val ttsDir = StorageAndShareHelper.getDubTempDir(context).apply {
                         listFiles()?.forEach { it.delete() }
                     }
-                    captions.forEachIndexed { idx, seg ->
-                        val p = 44 + ((idx + 1) * 20 / captions.size.coerceAtLeast(1))
-                        emitProgress(p, "Đang tạo giọng AI (${idx + 1}/${captions.size})...")
+                    clipCaptions.forEachIndexed { idx, seg ->
+                        val p = 44 + ((idx + 1) * 20 / clipCaptions.size.coerceAtLeast(1))
+                        emitProgress(p, "Đang tạo giọng AI (${idx + 1}/${clipCaptions.size})...")
                         val outTts = File(ttsDir, "dub_$idx.mp3")
                         edgeTtsClient.synthesizeSpeech(
                             text = seg.activeText,
@@ -277,7 +312,7 @@ class ClipAiPlugin : Plugin() {
                     clipEndMs = safeEnd,
                     reframeMode = reframeMode,
                     faceTrack = faceTrack,
-                    captions = captions,
+                    captions = clipCaptions,
                     headlineHook = headlineHook,
                     dubSlots = dubSlots,
                     settings = settings
@@ -415,6 +450,44 @@ class ClipAiPlugin : Plugin() {
     companion object {
         @Volatile
         private var pendingSharedUrl: String? = null
+
+        /**
+         * Ensures captions match Media3's clipped timeline `[0, safeEnd - clipStartMs]` whether the caller
+         * passed full-video timestamps or already clip-relative MomentDetector captions.
+         */
+        fun rebaseCaptionsToClip(
+            captions: List<CaptionSegment>,
+            clipStartMs: Long,
+            clipEndMs: Long
+        ): List<CaptionSegment> {
+            if (captions.isEmpty()) return emptyList()
+            val clipDur = (clipEndMs - clipStartMs).coerceAtLeast(1_000L)
+            if (clipStartMs <= 0L) {
+                return captions
+                    .filter { it.endMs > 0L && it.startMs < clipDur }
+                    .map {
+                        val s = it.startMs.coerceAtLeast(0L)
+                        val e = it.endMs.coerceIn(s + 400L, clipDur)
+                        it.copy(startMs = s, endMs = e)
+                    }
+            }
+            val maxEnd = captions.maxOf { it.endMs }
+            val alreadyClipRelative = captions.none { it.startMs >= clipStartMs } && maxEnd <= clipDur + 5_000L
+            if (alreadyClipRelative) {
+                return captions.map {
+                    val s = it.startMs.coerceAtLeast(0L)
+                    val e = it.endMs.coerceIn(s + 400L, clipDur)
+                    it.copy(startMs = s, endMs = e)
+                }
+            }
+            return captions
+                .filter { it.endMs > clipStartMs && it.startMs < clipEndMs }
+                .map {
+                    val s = (it.startMs - clipStartMs).coerceAtLeast(0L)
+                    val e = (it.endMs - clipStartMs).coerceIn(s + 400L, clipDur)
+                    it.copy(startMs = s, endMs = e)
+                }
+        }
 
         @JvmStatic
         fun captureIntent(intent: Intent?) {

@@ -5,9 +5,11 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -17,6 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
 data class VideoMetrics(
@@ -67,6 +70,7 @@ object StorageAndShareHelper {
         context: Context,
         url: String,
         targetName: String,
+        userAgent: String = "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip",
         onProgress: (Int) -> Unit
     ): File {
         val dir = File(context.cacheDir, "downloads").apply {
@@ -74,34 +78,155 @@ object StorageAndShareHelper {
             listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
         }
         val dest = File(dir, targetName)
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
-            .get()
-            .build()
+        downloadUrlToFile(url, dest, userAgent, onProgress)
+        return dest
+    }
 
-        downloadClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) throw IllegalStateException("Tải video thất bại (HTTP ${res.code})")
-            val body = res.body ?: throw IllegalStateException("Không có dữ liệu video")
-            val total = body.contentLength()
-            var loaded = 0L
-            val buf = ByteArray(64 * 1024)
-            body.byteStream().use { input ->
-                FileOutputStream(dest).use { output ->
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read == -1) break
-                        output.write(buf, 0, read)
-                        loaded += read
-                        if (total > 0L) {
-                            onProgress(((loaded * 100L) / total).toInt().coerceIn(0, 100))
+    fun downloadAndMuxHdMp4ToCache(
+        context: Context,
+        videoUrl: String,
+        audioUrl: String,
+        targetName: String,
+        userAgent: String = "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip",
+        onProgress: (Int) -> Unit
+    ): File {
+        val dir = File(context.cacheDir, "downloads").apply {
+            mkdirs()
+            listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
+        }
+        val vTmp = File(dir, "tmp_${System.currentTimeMillis()}_v.mp4")
+        val aTmp = File(dir, "tmp_${System.currentTimeMillis()}_a.m4a")
+        val dest = File(dir, targetName)
+        try {
+            downloadUrlToFile(videoUrl, vTmp, userAgent) { pct -> onProgress((pct * 0.55f).toInt()) }
+            downloadUrlToFile(audioUrl, aTmp, userAgent) { pct -> onProgress(55 + (pct * 0.30f).toInt()) }
+            onProgress(88)
+            muxVideoAndAudioToMp4(vTmp, aTmp, dest)
+            onProgress(100)
+            return dest
+        } finally {
+            vTmp.delete()
+            aTmp.delete()
+        }
+    }
+
+    private fun downloadUrlToFile(
+        url: String,
+        dest: File,
+        userAgent: String,
+        onProgress: (Int) -> Unit
+    ) {
+        val uas = listOf(
+            userAgent,
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+        ).distinct()
+        var lastError = "Tải video thất bại"
+        for (ua in uas) {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", ua)
+                .get()
+                .build()
+            val ok = downloadClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    lastError = "Tải video thất bại (HTTP ${res.code})"
+                    return@use false
+                }
+                val body = res.body ?: throw IllegalStateException("Không có dữ liệu video")
+                val total = body.contentLength()
+                var loaded = 0L
+                val buf = ByteArray(64 * 1024)
+                body.byteStream().use { input ->
+                    FileOutputStream(dest).use { output ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            output.write(buf, 0, read)
+                            loaded += read
+                            if (total > 0L) {
+                                onProgress(((loaded * 100L) / total).toInt().coerceIn(0, 100))
+                            }
                         }
                     }
                 }
+                true
+            }
+            if (ok && dest.exists() && dest.length() > 1024L) {
+                onProgress(100)
+                return
             }
         }
-        onProgress(100)
-        return dest
+        throw IllegalStateException(lastError)
+    }
+
+    private fun muxVideoAndAudioToMp4(videoFile: File, audioFile: File, outFile: File) {
+        if (outFile.exists()) outFile.delete()
+        val videoExt = MediaExtractor()
+        val audioExt = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            videoExt.setDataSource(videoFile.absolutePath)
+            var vTrack = -1
+            var vFmt: MediaFormat? = null
+            for (i in 0 until videoExt.trackCount) {
+                val fmt = videoExt.getTrackFormat(i)
+                if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                    vTrack = i
+                    vFmt = fmt
+                    break
+                }
+            }
+            require(vTrack >= 0 && vFmt != null) { "Không tìm thấy track video" }
+            videoExt.selectTrack(vTrack)
+
+            audioExt.setDataSource(audioFile.absolutePath)
+            var aTrack = -1
+            var aFmt: MediaFormat? = null
+            for (i in 0 until audioExt.trackCount) {
+                val fmt = audioExt.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/mp4") || mime.startsWith("audio/aac") || mime == "audio/mpeg") {
+                    aTrack = i
+                    aFmt = fmt
+                    break
+                }
+            }
+            require(aTrack >= 0 && aFmt != null) { "Track audio không hỗ trợ mux MP4" }
+            audioExt.selectTrack(aTrack)
+
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outV = muxer.addTrack(vFmt)
+            val outA = muxer.addTrack(aFmt)
+            muxer.start()
+
+            val maxV = runCatching { vFmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(1024 * 1024)
+            val maxA = runCatching { aFmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(256 * 1024)
+            val buf = ByteBuffer.allocateDirect(maxOf(maxV, maxA, 1024 * 1024))
+            val info = MediaCodec.BufferInfo()
+
+            fun copyTrack(ext: MediaExtractor, targetTrack: Int) {
+                while (true) {
+                    buf.clear()
+                    val size = ext.readSampleData(buf, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = ext.sampleTime.coerceAtLeast(0L)
+                    @Suppress("DEPRECATION")
+                    info.flags = ext.sampleFlags
+                    muxer.writeSampleData(targetTrack, buf, info)
+                    ext.advance()
+                }
+            }
+
+            copyTrack(videoExt, outV)
+            copyTrack(audioExt, outA)
+        } finally {
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { videoExt.release() }
+            runCatching { audioExt.release() }
+        }
     }
 
     fun inspectVideoMetrics(file: File): VideoMetrics {

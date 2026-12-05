@@ -17,6 +17,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -28,14 +29,16 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 
 /**
- * 100% Free Vietnamese Neural TTS client backed by Microsoft Edge Read Aloud WebSocket
- * with automatic offline Android TextToSpeech synthesis fallback if offline or rate-limited.
+ * 100% Free Vietnamese TTS synthesizer:
+ * 1. Edge Read Aloud WebSocket neural voice
+ * 2. Google Translate Free TTS MP3 stream (zero auth/DRM, always-available online fallback)
+ * 3. Offline Android built-in TextToSpeech engine
  */
 class EdgeTtsClient(
     private val context: Context,
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 ) {
 
@@ -52,11 +55,21 @@ class EdgeTtsClient(
         outputFile.parentFile?.mkdirs()
 
         val edgeAttempt = runCatching {
-            withTimeout(20_000L) {
+            withTimeout(5_500L) {
                 synthesizeViaEdgeWebSocket(cleanText, voice, speedMultiplier, outputFile)
             }
         }
         if (edgeAttempt.isSuccess && outputFile.exists() && outputFile.length() > 128L) {
+            return@withContext Result.success(outputFile)
+        }
+
+        // Fast, zero-DRM online fallback via Google Translate Free TTS (24kHz MP3)
+        val googleAttempt = runCatching {
+            withTimeout(15_000L) {
+                synthesizeViaGoogleTts(cleanText, outputFile)
+            }
+        }
+        if (googleAttempt.isSuccess && outputFile.exists() && outputFile.length() > 128L) {
             return@withContext Result.success(outputFile)
         }
 
@@ -72,10 +85,38 @@ class EdgeTtsClient(
         }
 
         Result.failure(
-            edgeAttempt.exceptionOrNull()
+            googleAttempt.exceptionOrNull()
                 ?: androidAttempt.exceptionOrNull()
+                ?: edgeAttempt.exceptionOrNull()
                 ?: IllegalStateException("Không tạo được giọng đọc")
         )
+    }
+
+    private fun synthesizeViaGoogleTts(text: String, outputFile: File): File {
+        val chunks = splitTtsChunks(text, maxChars = 175)
+        val combined = ByteArrayOutputStream()
+        for (chunk in chunks) {
+            val encoded = URLEncoder.encode(chunk, "UTF-8")
+            val url = "https://translate.google.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&ttsspeed=1&q=$encoded"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .header("Referer", "https://translate.google.com/")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    throw IllegalStateException("Google TTS HTTP ${res.code}")
+                }
+                val bytes = res.body?.bytes() ?: ByteArray(0)
+                if (bytes.isEmpty()) throw IllegalStateException("Google TTS trả về rỗng")
+                combined.write(bytes)
+            }
+        }
+        val finalBytes = combined.toByteArray()
+        if (finalBytes.size <= 128) throw IllegalStateException("Google TTS audio quá ngắn")
+        outputFile.writeBytes(finalBytes)
+        return outputFile
     }
 
     private suspend fun synthesizeViaEdgeWebSocket(
@@ -206,6 +247,25 @@ class EdgeTtsClient(
         fun formatProsodyRate(speedMultiplier: Float): String {
             val pct = ((speedMultiplier.coerceIn(0.75f, 1.75f) - 1f) * 100f).roundToInt()
             return if (pct >= 0) "+$pct%" else "$pct%"
+        }
+
+        fun splitTtsChunks(raw: String, maxChars: Int = 175): List<String> {
+            val clean = raw.replace(Regex("\\s+"), " ").trim()
+            if (clean.isBlank()) return emptyList()
+            if (clean.length <= maxChars) return listOf(clean)
+            val chunks = mutableListOf<String>()
+            var remaining = clean
+            while (remaining.length > maxChars) {
+                val window = remaining.substring(0, maxChars)
+                val splitAt = listOf('.', '!', '?', ',', ';', ' ')
+                    .mapNotNull { ch -> window.lastIndexOf(ch).takeIf { it > maxChars / 3 } }
+                    .maxOrNull() ?: maxChars
+                val head = remaining.substring(0, splitAt).trim()
+                if (head.isNotEmpty()) chunks += head
+                remaining = remaining.substring(splitAt).trimStart(',', ';', '.', ' ')
+            }
+            if (remaining.isNotEmpty()) chunks += remaining
+            return chunks
         }
 
         fun escapeXml(raw: String): String = raw

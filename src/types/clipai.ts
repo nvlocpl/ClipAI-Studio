@@ -51,6 +51,9 @@ export interface VideoAnalysisResult {
   videoId?: string;
   localVideoPath?: string;
   streamUrl?: string;
+  hdVideoUrl?: string;
+  audioOnlyUrl?: string;
+  streamUserAgent?: string;
   title: string;
   durationMs: number;
   width: number;

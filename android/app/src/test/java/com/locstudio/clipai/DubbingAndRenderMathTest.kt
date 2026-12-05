@@ -100,4 +100,12 @@ class DubbingAndRenderMathTest {
         assertEquals(2000L, plan[1].gapBeforeMs) // 5000 - (1000 + 2000)
         assertEquals(0L, plan[2].gapBeforeMs)    // cursor already at 6500 >= 5500
     }
+
+    @Test
+    fun `EdgeTtsClient splitTtsChunks breaks long Vietnamese narration neatly within limit`() {
+        val longText = "Đây là một đoạn thuyết minh rất dài về cách tối ưu hóa video ngắn trên YouTube Shorts và TikTok, giúp tăng tỷ lệ giữ chân người xem ngay trong ba giây đầu tiên cực kỳ hiệu quả."
+        val chunks = EdgeTtsClient.splitTtsChunks(longText, maxChars = 100)
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.all { it.length <= 100 && it.isNotBlank() })
+    }
 }
