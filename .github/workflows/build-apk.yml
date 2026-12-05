@@ -41,6 +41,16 @@ jobs:
           "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "platforms;android-36" "build-tools;36.0.0"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
 
+      - name: Compute release tag
+        id: meta
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Install npm deps, test & sync Capacitor Android
         run: |
           npm ci
@@ -53,12 +63,36 @@ jobs:
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+          set +e
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain > /tmp/gradle_apk.log 2>&1
+          RC=$?
+          cat /tmp/gradle_apk.log
+          if [ $RC -ne 0 ]; then
+            ERR_SUMMARY=$(grep -E "^(e: |FAILURE:|What went wrong:|\* What went wrong:|Execution failed|Caused by:|.*FAILED|.*Exception)" -A 3 /tmp/gradle_apk.log | head -n 40 | tr '\n' ' ')
+            echo "::error title=APK Build Failure::$ERR_SUMMARY"
+            exit $RC
+          fi
 
-      - name: Upload ClipAI Studio APK
+      - name: Prepare named APK file
+        run: |
+          mkdir -p release-out
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-out/ClipAI-Studio-${{ steps.meta.outputs.tag }}.apk"
+
+      - name: Upload ClipAI Studio APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClipAI-Studio-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ClipAI-Studio-${{ steps.meta.outputs.tag }}
+          path: release-out/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ClipAI Studio ${{ steps.meta.outputs.tag }}
+          body: |
+            Bản cài đặt Android **ClipAI Studio ${{ steps.meta.outputs.tag }}**.
+            Hỗ trợ cập nhật OTA giao diện/tính năng web trực tiếp qua nhánh `ota` mà không cần tải lại APK.
+          files: release-out/*.apk
+          generate_release_notes: false
