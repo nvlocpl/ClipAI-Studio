@@ -26,10 +26,12 @@ class DubbingAndRenderMathTest {
         assertTrue(ssml.contains("Mẹo &amp; &apos;nhanh&apos; &lt;VIP&gt;"))
         assertTrue(ssml.contains("rate='+15%'"))
 
-        val tokenA = EdgeTtsClient.computeSecMsGec(1_700_000_050L)
-        val tokenB = EdgeTtsClient.computeSecMsGec(1_700_000_190L)
+        val tokenA = EdgeTtsClient.computeSecMsGec(1_700_000_110L)
+        val tokenB = EdgeTtsClient.computeSecMsGec(1_700_000_250L)
+        val tokenNextWindow = EdgeTtsClient.computeSecMsGec(1_700_000_450L)
         assertEquals(64, tokenA.length)
-        assertEquals(tokenA, tokenB) // quantized within same 5-minute window
+        assertEquals(tokenA, tokenB) // quantized within [1700000100..1700000400)
+        assertTrue(tokenA != tokenNextWindow)
     }
 
     @Test
