@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/__tests__/clipai.test.tsx","./src/components/HeatmapSvg.tsx","./src/components/SettingsModal.tsx","./src/components/ShortsPreviewPlayer.tsx","./src/constants/version.ts","./src/services/clipAiBridge.ts","./src/services/otaUpdate.ts","./src/services/storage.ts","./src/test/setup.ts","./src/types/clipai.ts"],"version":"5.9.3"}
