@@ -1,0 +1,60 @@
+name: Deploy Live OTA Update (No APK Reinstall)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'src/**'
+      - 'index.html'
+      - 'package.json'
+      - 'scripts/ota-pack.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-publish-ota:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install npm dependencies & run Vitest
+        run: |
+          npm ci
+          npm test
+
+      - name: Package OTA bundle (manifest + zip)
+        env:
+          OTA_BASE_URL: https://raw.githubusercontent.com/${{ github.repository }}/ota
+        run: node scripts/ota-pack.mjs --same
+
+      - name: Publish OTA bundle to ota branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -rf /tmp/ota_stage
+          cp -r ota-release /tmp/ota_stage
+          git fetch origin ota 2>/dev/null || true
+          if git rev-parse --verify origin/ota >/dev/null 2>&1; then
+            git checkout -B ota origin/ota
+          else
+            git checkout --orphan ota
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cp -rf /tmp/ota_stage/. .
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ota): publish web bundle ${{ github.sha }}"
+            git push origin ota --force
+          fi

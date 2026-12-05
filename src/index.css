@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@layer base {
+  html, body {
+    background-color: #F4EFE6;
+    color: #0F172A;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+.neo-box {
+  border: 2px solid #0F172A;
+  border-radius: 14px;
+  box-shadow: 3px 3px 0 #0F172A;
+}
+
+.neo-btn {
+  border: 2px solid #0F172A;
+  border-radius: 12px;
+  box-shadow: 3px 3px 0 #0F172A;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.neo-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #0F172A;
+}

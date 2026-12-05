@@ -1,0 +1,17 @@
+node_modules/
+dist/
+ota-release/
+.gradle/
+.idea/
+local.properties
+build/
+android/build/
+android/.gradle/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/assets/public/
+__pycache__/
+*.pyc
+*.iml
+*.tsbuildinfo
+.DS_Store
