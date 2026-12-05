@@ -249,11 +249,18 @@ export function App() {
     <div className="mx-auto min-h-screen max-w-md px-3.5 py-3">
       {/* Header */}
       <header className="mb-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-black tracking-tight">ClipAI Studio</h1>
-          <span className="rounded-full border-2 border-[#0F172A] bg-[#B7F7D8] px-2 py-0.5 text-[10.5px] font-black">
-            {isNativeAndroid() ? `v${otaState.currentVersion}` : 'Localhost UI'}
-          </span>
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/icon-192.png"
+            alt="Logo"
+            className="h-9 w-9 shrink-0 rounded-xl border-2 border-[#0F172A] shadow-[2px_2px_0_#0F172A]"
+          />
+          <div className="flex items-center gap-2">
+            <h1 className="text-xl font-black tracking-tight sm:text-2xl">ClipAI Studio</h1>
+            <span className="rounded-full border-2 border-[#0F172A] bg-[#B7F7D8] px-2 py-0.5 text-[10.5px] font-black">
+              {isNativeAndroid() ? `v${otaState.currentVersion}` : 'Localhost UI'}
+            </span>
+          </div>
         </div>
 
         <button

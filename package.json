@@ -1,7 +1,7 @@
 {
   "name": "clipai-studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "ClipAI Studio — Shorts Slicer (#4) & AI Vietnamese Dubbing/Sub (#3) with Live OTA Updates",
   "type": "module",
   "scripts": {
