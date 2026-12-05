@@ -58,7 +58,10 @@ jobs:
           RC=$?
           cat /tmp/gradle.log
           if [ $RC -ne 0 ]; then
-            ERR_SUMMARY=$(grep -E "^(e: |FAILURE:|What went wrong:|Execution failed|> |.*FAILED)" -A 2 /tmp/gradle.log | head -n 30 | tr '\n' ' ')
+            ERR_SUMMARY=$(grep -E "^(e: |FAILURE:|What went wrong:|\* What went wrong:|Execution failed|Caused by:|.*FAILED|.*Exception)" -A 3 /tmp/gradle.log | head -n 40 | tr '\n' ' ')
+            if [ -z "$ERR_SUMMARY" ]; then
+              ERR_SUMMARY=$(tail -n 30 /tmp/gradle.log | tr '\n' ' ')
+            fi
             echo "::error title=Gradle Failure::$ERR_SUMMARY"
             exit $RC
           fi
